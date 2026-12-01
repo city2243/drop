@@ -443,7 +443,8 @@ async function pwLogin() {
   $("loginBtn").disabled = false;
   $("pw").value = "";
   await tryLogin(t, $("remember").checked, false);
-  if (!token) setStatus($("loginStatus"), "密碼對了,但密碼鎖裡那把金鑰已經失效(過期或被刪)。要重建金鑰、用金鑰登入後重新設定密碼", "err");
+  // 12-01:原本這裡不管什麼錯都寫成「金鑰失效」,實際上金鑰沒過期也會出現(連不上 GitHub 等),所以把真正的原因留著
+  if (!token) setStatus($("loginStatus"), "密碼對了,但登入 GitHub 沒成功〔原因:" + ($("loginStatus").textContent || "不明") + "〕", "err");
 }
 $("pw").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
 $("pwMake").onclick = async () => {
@@ -486,7 +487,8 @@ async function tryLogin(t, remember, quiet) {
   } catch (e) {
     token = "";
     if (quiet) forget();
-    showLogin(quiet ? "記住的金鑰失效了,請重新輸入:" + e.message : e.message);
+    const why = e instanceof TypeError ? "連不上 GitHub(這個網路可能擋了 api.github.com,或暫時斷線)" : e.message;
+    showLogin(quiet ? "記住的金鑰失效了,請重新輸入:" + why : why);
   }
 }
 function showLogin(msg) {
