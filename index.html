@@ -83,6 +83,27 @@
 </style>
 </head>
 <body>
+<!-- 12-01:主要收件匣已改到 Cloudflare 版(公司網路擋 GitHub)。開到這個舊版就帶去新網址,留一個出口可看舊檔案。 -->
+<div id="moved" style="display:none;position:sticky;top:0;z-index:50;background:#2563eb;color:#fff;padding:12px 16px;font:15px/1.5 system-ui,sans-serif;text-align:center">
+  收件匣已搬到新網址(公司網路也能用):
+  <a href="https://drop.etfswing-site.workers.dev" style="color:#fff;font-weight:700;text-decoration:underline">drop.etfswing-site.workers.dev</a>
+  <span id="movedCount"></span>
+  <button id="stayOld" style="margin-left:10px;background:transparent;border:1px solid #fff;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer">留在舊版看舊檔案</button>
+</div>
+<script>
+(function(){
+  try { if (localStorage.getItem("drop_stay_old") === "1") return; } catch {}
+  var bar = document.getElementById("moved"); bar.style.display = "block";
+  var n = 4, c = document.getElementById("movedCount");
+  var stay = false;
+  document.getElementById("stayOld").onclick = function(){ stay = true; try{localStorage.setItem("drop_stay_old","1");}catch{} bar.style.display="none"; };
+  var t = setInterval(function(){
+    if (stay) { clearInterval(t); return; }
+    c.textContent = "(" + n + " 秒後自動前往)";
+    if (n-- <= 0) { clearInterval(t); location.href = "https://drop.etfswing-site.workers.dev"; }
+  }, 1000);
+})();
+</script>
 <div id="overlay"><div>放開就存檔</div></div>
 <main>
   <h1><span>我的收件匣</span><button id="logout" class="ghost hidden">登出這台裝置</button></h1>
