@@ -89,14 +89,16 @@
 
   <!-- 登入 -->
   <section id="login" class="card hidden">
-    <h2>輸入金鑰</h2>
-    <p class="muted">內容存在你的私人 GitHub repo,沒有金鑰的人打開這頁什麼都看不到。金鑰只存在這台裝置的瀏覽器裡。</p>
+    <h2 id="loginTitle">輸入金鑰</h2>
+    <p id="loginHint" class="muted">內容存在你的私人 GitHub repo,沒有金鑰的人打開這頁什麼都看不到。金鑰只存在這台裝置的瀏覽器裡。</p>
+    <input id="pw" type="password" class="hidden" placeholder="密碼" autocomplete="current-password">
     <input id="token" type="password" placeholder="github_pat_…" autocomplete="off">
     <div class="row">
       <label class="muted"><input id="remember" type="checkbox" checked> 記住這台裝置</label>
       <button id="loginBtn">進入</button>
     </div>
     <div id="loginStatus" class="status"></div>
+    <div class="row"><button id="switchLogin" class="ghost hidden">改用金鑰登入</button></div>
   </section>
 
   <div id="app" class="hidden">
@@ -124,6 +126,17 @@
       </div>
       <ul id="notes"></ul>
       <div class="row"><button id="moreNotes" class="ghost hidden">顯示更多</button></div>
+    </section>
+
+    <!-- 密碼登入的設定 -->
+    <section class="card">
+      <div class="card-head"><h2>用密碼登入</h2></div>
+      <p class="muted">設一組密碼,之後別台裝置只要打密碼、不用貼金鑰。至少 10 個字,越長越安全(密碼鎖是公開放在網頁上的,太短會被猜出來)。</p>
+      <input id="pw1" type="password" placeholder="新密碼(至少 10 個字)" autocomplete="new-password">
+      <input id="pw2" type="password" placeholder="再打一次" autocomplete="new-password" style="margin-top:8px">
+      <div class="row"><button id="pwMake">產生密碼鎖</button><span id="pwStatus" class="status"></span></div>
+      <textarea id="pwOut" class="hidden" readonly style="margin-top:10px;font-family:monospace;font-size:12px"></textarea>
+      <div class="row"><button id="pwCopy" class="ghost hidden">複製這一串</button></div>
     </section>
   </div>
 </main>
@@ -385,6 +398,75 @@ async function cleanHistory() {
   loadUsage();
 }
 
+// ---------- 密碼登入 ----------
+// 12-01 使用者要求「設密碼就好」:金鑰用密碼加密成 vault.json 放在這個公開網頁旁邊,打對密碼才解得開。
+// 密碼鎖是公開的,別人可以離線慢慢猜,所以用 PBKDF2 三百萬次拖慢、並要求密碼至少 10 個字。
+// 網頁自己不能寫公開 repo(金鑰只授權 drop-storage,故意的),所以產生的密碼鎖要請 Claude 放上來。
+const PW_ITER = 3000000, PW_MIN = 10;
+let vault = null, usePw = false;
+const b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64d = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+async function pwKey(pw, salt, iter) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function sealToken(pw, t) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await pwKey(pw, salt, PW_ITER), new TextEncoder().encode(t));
+  return { v: 1, iter: PW_ITER, salt: b64e(salt), iv: b64e(iv), ct: b64e(ct) };
+}
+async function openVault(pw, v) {
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64d(v.iv) }, await pwKey(pw, b64d(v.salt), v.iter), b64d(v.ct));
+  return new TextDecoder().decode(pt);
+}
+function setLoginMode(pw) {
+  usePw = pw;
+  $("pw").classList.toggle("hidden", !pw);
+  $("token").classList.toggle("hidden", pw);
+  $("loginTitle").textContent = pw ? "輸入密碼" : "輸入金鑰";
+  $("loginHint").textContent = pw
+    ? "內容存在你的私人 GitHub repo,不知道密碼的人打開這頁什麼都看不到。"
+    : "內容存在你的私人 GitHub repo,沒有金鑰的人打開這頁什麼都看不到。金鑰只存在這台裝置的瀏覽器裡。";
+  $("switchLogin").classList.toggle("hidden", !vault);
+  $("switchLogin").textContent = pw ? "改用金鑰登入" : "改用密碼登入";
+}
+$("switchLogin").onclick = () => { setLoginMode(!usePw); setStatus($("loginStatus"), "", ""); };
+async function pwLogin() {
+  const pw = $("pw").value;
+  if (!pw) return;
+  $("loginBtn").disabled = true;
+  setStatus($("loginStatus"), "檢查密碼中…", "");
+  let t;
+  try { t = await openVault(pw, vault); }
+  catch { setStatus($("loginStatus"), "密碼不對", "err"); $("loginBtn").disabled = false; return; }
+  $("loginBtn").disabled = false;
+  $("pw").value = "";
+  await tryLogin(t, $("remember").checked, false);
+  if (!token) setStatus($("loginStatus"), "密碼對了,但密碼鎖裡那把金鑰已經失效(過期或被刪)。要重建金鑰、用金鑰登入後重新設定密碼", "err");
+}
+$("pw").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
+$("pwMake").onclick = async () => {
+  const a = $("pw1").value, b = $("pw2").value, st = $("pwStatus");
+  if (a.length < PW_MIN) return setStatus(st, `密碼至少要 ${PW_MIN} 個字`, "err");
+  if (a !== b) return setStatus(st, "兩次打的不一樣", "err");
+  $("pwMake").disabled = true;
+  setStatus(st, "產生中…", "");
+  try {
+    const v = await sealToken(a, token);
+    if (await openVault(a, v) !== token) throw new Error("自我檢查沒過");
+    $("pwOut").value = JSON.stringify(v);
+    $("pwOut").classList.remove("hidden"); $("pwCopy").classList.remove("hidden");
+    $("pw1").value = $("pw2").value = "";
+    setStatus(st, "好了。把下面這一串複製貼給 Claude,它放上網頁後密碼才會生效(這串是加密過的,貼出去沒關係)", "ok");
+  } catch (e) { setStatus(st, "失敗:" + e.message, "err"); }
+  $("pwMake").disabled = false;
+};
+$("pwCopy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("pwOut").value); setStatus($("pwStatus"), "已複製,貼給 Claude 就好", "ok"); }
+  catch { $("pwOut").select(); setStatus($("pwStatus"), "自動複製失敗,請自己全選複製那一串", "err"); }
+};
+
 // ---------- 登入 ----------
 async function tryLogin(t, remember, quiet) {
   token = t.trim();
@@ -413,7 +495,7 @@ function showLogin(msg) {
   $("login").classList.remove("hidden");
   setStatus($("loginStatus"), msg || "", msg ? "err" : "");
 }
-$("loginBtn").onclick = () => tryLogin($("token").value, $("remember").checked, false);
+$("loginBtn").onclick = () => usePw ? pwLogin() : tryLogin($("token").value, $("remember").checked, false);
 $("token").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
 $("logout").onclick = () => { forget(); token = ""; $("token").value = ""; showLogin(); };
 
@@ -886,6 +968,9 @@ window.addEventListener("beforeunload", e => {
 const saved = readStored();
 let savedInLocal = false;
 try { savedInLocal = !!localStorage.getItem("drop_token"); } catch {}
+// 有密碼鎖(vault.json)就預設用密碼登入;沒有就跟以前一樣貼金鑰
+fetch("vault.json", { cache: "no-store" }).then(r => r.ok ? r.json() : null).catch(() => null)
+  .then(v => { if (v && v.ct && v.salt && v.iv && v.iter) { vault = v; setLoginMode(true); } });
 if (saved) tryLogin(saved, savedInLocal, true); else showLogin();
 </script>
 </body>
